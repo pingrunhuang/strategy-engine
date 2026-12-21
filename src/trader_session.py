@@ -50,6 +50,12 @@ def gateway_trading_halted(gateway: Any) -> bool:
 def abort_gateway_retries(gateway: Any) -> None:
     """Stop reconnect loops and refuse further session resume on one gateway."""
     gateway._trader_session_halted = True
+    try:
+        from src import metrics
+
+        metrics.record_trader_session_halt(gateway)
+    except Exception:
+        pass
     if hasattr(gateway, "connected"):
         gateway.connected = False
     for attr in ("stop_event", "_stop_event"):

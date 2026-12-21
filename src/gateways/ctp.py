@@ -11,6 +11,7 @@ import zmq
 from src.constants import DEFAULT_GATEWAY_TIMEOUT_SECONDS
 from src.engine import TradingEngine
 from src.gateways.capabilities import GatewayCapabilityMixin
+from src import metrics
 from src.trader_session import (
     gateway_trading_halted,
     is_trader_session_halt_status,
@@ -101,6 +102,8 @@ class CtpGateway(GatewayCapabilityMixin):
         self._seen_events: dict[tuple[Any, ...], float] = {}
         self._client_order_ids: set[str] = set()
 
+        metrics.init_gateway_metrics(self)
+
         if config is not None:
             self._apply_config(config)
 
@@ -118,6 +121,8 @@ class CtpGateway(GatewayCapabilityMixin):
             self._require_proxy_ready()
 
             self.connected = True
+            if not gateway_trading_halted(self):
+                metrics.record_heartbeat_ok(self)
             self.reconnect_attempts = 0
             self.receiver_thread = threading.Thread(
                 target=self._receiver_loop,
@@ -348,6 +353,8 @@ class CtpGateway(GatewayCapabilityMixin):
 
         data = raw_data or {}
         if event == "marketdata":
+            if self.md_enabled:
+                metrics.record_tick(self)
             if not self.symbols or data.get("symbol") in self.symbols:
                 self.engine.put_tick(self._tick(data))
         elif event == "order":
@@ -399,6 +406,9 @@ class CtpGateway(GatewayCapabilityMixin):
                 latch_trader_session_halt(self, status, data)
             elif status in NOT_READY_STATUSES:
                 self.connected = False
+                metrics.record_heartbeat_failed(self)
+                if status.startswith("MD_"):
+                    metrics.set_md_ready(self, False)
                 self.logger.warning(f"{self._log_prefix} Proxy session not ready: {data}")
         elif topic.startswith("errors."):
             self.logger.error(f"{self._log_prefix} Proxy error event={event} data={data}")
@@ -871,9 +881,22 @@ class CtpGateway(GatewayCapabilityMixin):
             self.engine.put_order(order)
 
     def ping(self) -> bool:
-        data = self._command_data("ping", self._send_command("ping")) or {}
+        started = time.perf_counter()
+        try:
+            data = self._command_data("ping", self._send_command("ping")) or {}
+        except Exception:
+            metrics.observe_ping_latency(self, time.perf_counter() - started)
+            metrics.record_heartbeat_failed(self)
+            raise
+        metrics.observe_ping_latency(self, time.perf_counter() - started)
+        metrics.record_ping_readiness(self, data)
         self._update_proxy_capabilities(data)
-        return bool(data.get("ready") and data.get("database_ready"))
+        ready = bool(data.get("ready") and data.get("database_ready"))
+        if ready and not gateway_trading_halted(self):
+            metrics.record_heartbeat_ok(self)
+        else:
+            metrics.record_heartbeat_failed(self)
+        return ready
 
     def _heartbeat_loop(self) -> None:
         while not self.stop_event.wait(self.heartbeat_interval_seconds):
@@ -890,6 +913,7 @@ class CtpGateway(GatewayCapabilityMixin):
                     return
             except Exception as exc:
                 self.connected = False
+                metrics.record_heartbeat_failed(self)
                 if gateway_trading_halted(self):
                     return
                 self.logger.error(f"{self._log_prefix} Proxy heartbeat failed: {exc}")
@@ -915,6 +939,7 @@ class CtpGateway(GatewayCapabilityMixin):
                 )
             ):
                 self.reconnect_attempts += 1
+                metrics.record_reconnect_attempt(self)
                 delay = min(
                     self.reconnect_initial_delay
                     * (2 ** max(0, self.reconnect_attempts - 1)),
@@ -958,6 +983,7 @@ class CtpGateway(GatewayCapabilityMixin):
                             f"{self._log_prefix} Reconnect skips account, position, "
                             "order, and trade recovery because td_enabled=false"
                         )
+                    metrics.record_heartbeat_ok(self)
                     self.logger.info(
                         f"{self._log_prefix} Proxy reconnect succeeded"
                     )
@@ -992,6 +1018,7 @@ class CtpGateway(GatewayCapabilityMixin):
 
     def close(self) -> None:
         self.connected = False
+        metrics.record_heartbeat_failed(self)
         if self.symbols and self.command_socket is not None and self.md_enabled:
             try:
                 response = self._send_command(

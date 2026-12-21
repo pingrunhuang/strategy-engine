@@ -6,7 +6,7 @@ import hmac
 import secrets
 import time
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
@@ -160,7 +160,7 @@ def _request_uses_https(request: Request) -> bool:
 
 
 def _is_public_path(path: str) -> bool:
-    return path in {"/", "/ui", "/ping", "/api/auth/login", "/api/auth/status"} or path.startswith("/ui/")
+    return path in {"/", "/ui", "/ping", "/metrics", "/api/auth/login", "/api/auth/status"} or path.startswith("/ui/")
 
 
 @app.middleware("http")
@@ -344,6 +344,19 @@ async def heartbeat():
 @app.get("/ping")
 async def ping():
     return JSONResponse({"status": "ok", "time": str(datetime.now())})
+
+
+@app.get("/metrics")
+async def prometheus_metrics():
+    try:
+        from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+    except Exception:
+        return Response(
+            "prometheus_client is not installed\n",
+            status_code=503,
+            media_type="text/plain",
+        )
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/api/auth/status")

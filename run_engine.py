@@ -16,6 +16,7 @@ from src.gateways.lme import LmeGateway
 
 from dotenv import load_dotenv
 from src.logger import ENGINE_LOGGER
+from src.metrics import start_metrics_server_from_env
 from src.constants import (
     DEFAULT_GATEWAY_TIMEOUT_SECONDS,
     TRUE_VALUES,
@@ -123,6 +124,9 @@ def load_position_monitor_gateways(config_ini) -> set[str]:
     return {str(gateway).strip().upper() for gateway in raw_gateways}
 
 def run(config_path: str = "config.ini") -> int:
+    # Optional Prometheus metrics endpoint (METRICS_PORT / METRICS_HOST).
+    start_metrics_server_from_env(ENGINE_LOGGER)
+
     # 1. 加载策略配置
     config_ini = load_strategy_config(config_path)
     ENGINE_LOGGER.info(f"加载策略配置: {os.path.abspath(config_path)}")
